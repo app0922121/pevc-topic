@@ -220,9 +220,23 @@ def mine(days, only=None):
     return 1 if failed else 0
 
 
+RISK = ("立案", "处罚", "异常波动", "问询", "更正", "终止", "风险提示", "重整")
+
+
+def risks(name):
+    """这家公司近 90 天有没有立案、处罚、股价异动这类公告。返回 (行, 没查成的词)"""
+    since, rows, miss = TODAY - dt.timedelta(days=90), set(), []
+    with ThreadPoolExecutor(4) as ex:
+        for w, (got, err) in zip(RISK, ex.map(lambda w: attempt(cninfo, name + w, since), RISK)):
+            if err:
+                miss.append(w)
+            rows.update(r for r in got if r[0] >= since and name in r[1] and w in r[1])
+    return sorted(rows, reverse=True), miss
+
+
 def read(urls, out):
     need_pdf()
-    failed = False
+    failed, names = False, []
     folder = Path(out) if out else None
     if folder:
         folder.mkdir(parents=True, exist_ok=True)
@@ -243,6 +257,21 @@ def read(urls, out):
             for v in excerpts(text, 6).values():
                 for k, x in v:
                     print(f"- {k}：{x}")
+            m = re.search(r"证券简称[：:]?([*A-Za-z\u4e00-\u9fff]{2,8}?)(?=公告|编号|证券|股票|债券|转债)", text[:400])
+            if m and m[1] not in names:
+                names.append(m[1])
+            elif not m:
+                print("- 没认出公司简称，自己用 find 查一遍立案、处罚、异常波动")
+    for n in names:
+        rows, miss = risks(n)
+        print(f"\n# {n} 近 90 天的风险公告（立案、处罚、异动、问询、更正、终止、重整）")
+        for d, t, u in rows:
+            print(f"- {d}｜{t}｜{u}")
+        if miss:
+            failed = True
+            print("- 没查成：" + "、".join(miss))
+        elif not rows:
+            print("- 标题里没有；非上市的那家公司要另外联网查")
     return 1 if failed else 0
 
 
@@ -406,8 +435,8 @@ def check(path):
         src = val.get("原文", "")
         if src and "http" not in src and "没有公开原文" not in src:
             bad.append(f"{name}：「原文」要有链接，没有就写「没有公开原文」")
-        if "http" in src and not re.search("已读|未读", src):
-            bad.append(f"{name}：「原文」要写已读还是未读")
+        if "http" in src and not re.search("已读|未读|读了条款段", src):
+            bad.append(f"{name}：「原文」要写已读、读了条款段，还是未读")
         for line in [val.get("主推句", "")] + titles:
             for kind, pat in RED.items():
                 m = re.search(pat, line)

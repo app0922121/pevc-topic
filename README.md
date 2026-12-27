@@ -19,7 +19,7 @@ git clone https://github.com/app0922121/pevc-topic.git ~/.claude/skills/pevc-top
 | 命令 | 做什么 |
 |---|---|
 | `mine --days 30` | 读近 30 天相关公告的正文，按条款摘出原句 |
-| `read 链接` | 读指定公告，全文存成文本 |
+| `read 链接` | 读指定公告，全文存成文本，并列出这家公司近 90 天的风险公告 |
 | `find 公司简称加一个词` | 追同一件事的旧公告 |
 | `radar` | 最高法新发的东西和公告标题 |
 | `heat 词` | 看 B 站播放和搜索联想 |
@@ -28,7 +28,7 @@ git clone https://github.com/app0922121/pevc-topic.git ~/.claude/skills/pevc-top
 都这样运行：`python3 scripts/topic.py <命令>`。测试：`python3 -m unittest discover tests`。
 
 ## 要知道的
-- 0.5.0 是早期版本，评测还在进行。
+- 0.6.0 是早期版本，请先试用几次再当主力。
 - 摘句由程序完成，会断句、会摘错，引用前要回原文。
 - 材料多是上市公司子公司的融资，和典型创业公司不同，片中要说明场景。
 - 抖音、视频号查不了；B 站联想常被拦。

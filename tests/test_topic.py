@@ -47,11 +47,12 @@ class Check(unittest.TestCase):
 
     def test_broken(self):
         for a, b, w in (("- 红线：黄\n", "", "缺「红线」"), ("协议里那个日期，比估值更要紧", "长" * 26, "最多 25"), ("回购那天到了会怎样", "标" * 27, "最多 26"),
-                        ("http://static.cninfo.com.cn/a.pdf ", "", "要有链接"), ("已读", "", "已读还是未读"), ("年底没上市，投资人能做什么", "我经手的客户签完就完了", "身份"),
+                        ("http://static.cninfo.com.cn/a.pdf ", "", "要有链接"), ("已读", "", "还是未读"), ("年底没上市，投资人能做什么", "我经手的客户签完就完了", "身份"),
                         ("协议里那个日期", "这条一定会输", "绝对化")):
             self.assertIn(a, CARD); c, o = self.run_(CARD.replace(a, b)); self.assertEqual(c, 1, o); self.assertIn(w, o)
 
     def test_hedge_ok(self):
+        self.assertEqual(self.run_(CARD.replace("已读", "读了条款段"))[0], 0)
         self.assertEqual(self.run_(CARD.replace("协议里那个日期", "他不一定要赔"))[0], 0)
         self.assertIn("缺「没查到、取不到的」", self.run_(CARD.replace("没查到、取不到的：无\n", ""))[1])
 
@@ -121,9 +122,12 @@ class Net(unittest.TestCase):
 
     def test_related_and_read(self):
         self.assertTrue(T.related("投资人 回购", "投资人要我回购")); self.assertFalse(T.related("投资人 回购", "投资人叠层"))
-        self.addCleanup(setattr, T, "pdf_text", T.pdf_text); T.pdf_text = lambda u: "投资人有权在12个月内要求公司回购股权。"
+        self.addCleanup(setattr, T, "pdf_text", T.pdf_text); T.pdf_text = lambda u: "证券代码：1证券简称：甲乙能科公告编号：2投资人有权在12个月内要求公司回购股权。"
+        ms = int(dt.datetime.now().timestamp() * 1000)
+        T.get = lambda *a, **k: json.dumps({"announcements": [{"announcementTime": ms, "announcementTitle": x, "adjunctUrl": "u"} for x in ("甲乙能科：收到立案告知书", "别家：立案")]})
         with tempfile.TemporaryDirectory() as d:
             c, o = quiet(T.read, ["http://static.cninfo.com.cn/finalpage/2026-12-21/1.PDF"], d)
+            self.assertEqual(o.count("甲乙能科：收到立案告知书"), 1); self.assertNotIn("别家", o)
             self.assertEqual(c, 0); self.assertIn("12个月", (Path(d) / "1.txt").read_text(encoding="utf-8"))
         with self.assertRaises(T.Bad): T.read(["http://evil.example/a.pdf"], None)
 
