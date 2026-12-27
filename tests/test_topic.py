@@ -65,6 +65,35 @@ class Check(unittest.TestCase):
         c, o = self.run_("没有卡片"); self.assertEqual(c, 2)
 
 
+    def test_wording_is_only_a_hint(self):
+        c, o = self.run_(CARD.replace("到期后的三步", "七成的协议都没人看这条")); self.assertEqual(c, 0, o)
+        self.assertIn("找一次反例", o); self.assertIn("谁里面的多少", o)
+        self.assertIn("0 处看一眼", self.run_(CARD.replace("到期后的三步", "首次公开发行前的所有权和成熟期"))[1])
+
+
+class Hook(unittest.TestCase):
+    def test_bank(self):
+        b = json.loads(T.BANK.read_text(encoding="utf-8"))["items"]
+        self.assertEqual(len({x["id"] for x in b}), len(b)); self.assertEqual(len(b), 22)
+        for x in b:
+            self.assertTrue(x["hooks"] and x["angle"] and x["clause"]); [T.re.compile(h) for h in x["hooks"]]
+
+    def test_hook(self):
+        with tempfile.TemporaryDirectory() as t:
+            m, l = Path(t) / "m.txt", Path(t) / "l.csv"
+            m.write_text("# 小结\n\n## 2026-12-25｜甲公告\nhttp://x\n- 反稀释：未能于2031年12月31日前上市。投资方进行增资、减资、合并\n- 没读成：乙", encoding="utf-8")
+            self.assertEqual(cli("ledger", "add", l, "--pitch", "先看那个日期", "--old", "PV-06")[0], 0)
+            self.assertEqual(cli("ledger", "add", l, "--pitch", "x", "--old", "PV-99")[0], 2)
+            c, o = cli("hook", m, "--ledger", l); self.assertEqual(c, 0, o)
+            hit, cold = o.split("# 这次没碰上的")
+            self.assertIn("PV-06", hit); self.assertIn("先看那个日期", hit); self.assertIn("甲公告", hit); self.assertIn("没取全", cold)
+            self.assertNotIn("PV-09", hit); self.assertNotIn("PV-05", hit)  # 分类名和顺带一提的减资不算
+            self.assertIn("没给台账", cli("hook", m)[1])
+            m.write_text("- 取不到：断网", encoding="utf-8"); self.assertEqual(cli("hook", m)[0], 2)
+            m.write_bytes(b"\xff\xfe\x00"); c, o = cli("hook", m); self.assertEqual(c, 2); self.assertNotIn("Traceback", o)
+            self.assertEqual(cli("hook", Path(t) / "无")[0], 2)
+
+
 class Ledger(unittest.TestCase):
     def test_ledger(self):
         with tempfile.TemporaryDirectory() as t:

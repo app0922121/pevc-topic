@@ -4,8 +4,9 @@
   mine [--days 30] [--only 回购]  把这些公告的正文读一遍，按条款摘出原句（要装 pdftotext）
   read 链接 [链接 ...] [--out 目录]  读指定的公告，多摘几句，全文存成 txt
   find 词 [--days 720]      按标题查公告，追同一件事的前几份：公司简称，或简称紧跟一个词
+  hook 文件 [文件 ...] [--ledger 台账.csv]  拿 mine、radar 存下的输出，对老问题库，看哪个老问题有了新材料
   heat 词 [词 ...]          B 站播放、B 站和百度搜索联想：有没有人关心、别人怎么讲
-  ledger list|add 台账.csv  近 8 周做过什么；add 要 --pitch
+  ledger list|add 台账.csv  近 8 周做过什么；add 要 --pitch，来自老问题库的加 --old PV-01
   check 选题.md            查字数、红线词、有没有原文链接
 退出码：0 正常；1 有来源取不到，或 check 没过；2 没查成（参数、文件）
 """
@@ -287,6 +288,67 @@ def find(word, days):
     return 0
 
 
+# ---------- 老问题库：新材料碰上了哪个老问题 ----------
+BANK = Path(__file__).resolve().parent.parent / "references" / "evergreen.json"
+ABSOLUTE = re.compile("首个|首次(?!公开)|第一[个家次]|唯一|没有?人|从来没|从未|史上|一[家个例]都没|全都|所有(?!权|人|者)")
+
+
+def materials(text):
+    """把取材命令的输出拆成 [(材料名, 一行原文)]。「## 日期｜标题」管它下面的行，「- 日期｜标题｜链接」自成一份"""
+    name, out = "", []
+    for l in text.splitlines():
+        own = re.match(r"- (20\d\d-\d\d-\d\d｜[^｜]+)", l)
+        if l.startswith("## "):
+            name = l[3:].strip() if re.match(r"## 20\d\d-", l) else ""
+        elif l.startswith("- ") and not re.match("- (取不到|没取全|没读成|没查成|另有|其余|还有)", l):
+            body = l[2:].split("｜http")[0].strip()
+            if name and not own:  # 去掉 mine 加的条款分类名，只对公告原文
+                body = re.sub(r"^[\w＋]{2,30}：", "", body)
+            out.append((own[1] if own else name or body, body))
+    return out
+
+
+def match_bank(text, bank):
+    """返回 [(老问题, {材料名: 命中处的上下文})]，碰上的材料少的在前：人人都有的条款不稀奇"""
+    rows, res = materials(text), []
+    for x in bank["items"]:
+        pat, got = re.compile("|".join(x["hooks"]), re.I), {}
+        for name, l in rows:
+            m = pat.search(l)
+            if m and name not in got:
+                got[name] = l[max(0, m.start() - 30):m.end() + 50]
+        res.append((x, got))
+    return sorted(res, key=lambda r: (not r[1], len(r[1])))
+
+
+def hook(files, done, where):
+    """done(编号) 返回做过的记录或空"""
+    bank, text = json.loads(BANK.read_text(encoding="utf-8")), "\n".join(Path(f).read_text(encoding="utf-8-sig") for f in files)
+    if not materials(text):
+        print("没查成：文件里一条材料都没有，先存好取材命令的输出")
+        return 2
+    res = match_bank(text, bank)
+    print("# 老问题碰上的新材料｜按字样对的，会误报；打开原文，看它是不是真给了新答案")
+    for x, got in res:
+        if not got:
+            continue
+        print(f"\n## {x['id']} · {x['who']}｜{x['q']}")
+        print("- 有人这么搜：" + ("、".join(f"「{s}」" for s in x["said"]) or "没查到"))
+        print(f"- 方向：{x['angle']}｜{where[1]}：{x[where[0]]}")
+        if done(x["id"]):
+            print(f"- 做过：{done(x['id'])}。没有新答案就别重做")
+        print(f"- 碰上 {len(got)} 份：")
+        for name, l in list(got.items())[:3]:
+            print(f"  - {name[:150]}" + ("" if l.strip() in name else f"：…{l}…"))
+    cold = [f"{x['id']} {x['q']}" + ("（做过）" if done(x["id"]) else "") for x, got in res if not got]
+    print("\n# 这次没碰上的：" + ("；".join(cold) or "无"))
+    if re.search("(?m)^- (取不到|没取全|没读成|没查成)|」取不到", text):
+        print("# 注意：取材时有来源没取全，没碰上不等于没有新消息")
+    if (dt.date.today() - dt.date.fromisoformat(bank["checked"])).days > 90:
+        print(f"# 注意：库里的搜索原话查于 {bank['checked']}，超过 90 天，引用前重查")
+    return 0
+
+
 # ---------- 热度 ----------
 def bili_opener():
     op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -356,28 +418,38 @@ def heat(words):
 
 
 # ---------- 台账（和 pevc-video-lite 的选题台账同一种格式）----------
-def ledger(action, path, pitch, weeks=8):
-    p, rows = Path(path), []
-    if p.exists():
-        with open(p, newline="", encoding="utf-8-sig") as f:
-            rows = list(csv.DictReader(f))
-        if rows and not {"date", "pitch"} <= set(rows[0]):
-            raise Bad(f"{p} 的表头要是 date,pitch")
+def ledger_rows(p):
+    if not p.exists():
+        return []
+    with open(p, newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    if rows and not {"date", "pitch"} <= set(rows[0]):
+        raise Bad(f"{p} 的表头要是 date,pitch")
+    return rows
+
+
+def ledger(action, path, pitch, weeks=8, old=None):
+    p = Path(path)
+    rows = ledger_rows(p)
     if action == "list":
         n = 0
         for r in rows:
             try:
-                old = (TODAY - dt.date.fromisoformat(r["date"])).days
+                age = (TODAY - dt.date.fromisoformat(r["date"])).days
             except (TypeError, ValueError):
                 print(f"日期读不懂：{r['date']}｜{r['pitch']}")
                 continue
-            if old <= weeks * 7:
+            if age <= weeks * 7:
                 n += 1
                 print(f"{r['date']}｜{r['pitch']}")
         print(f"近 {weeks} 周 {n} 条" + ("" if p.exists() else "（台账还不存在）"))
         return 0
     if not (pitch or "").strip():
         raise Bad("add 要写 --pitch")
+    if old:  # 编号写进同一格，表头不变，pevc-video-lite 照样能读
+        if old not in {x["id"] for x in json.loads(BANK.read_text(encoding="utf-8"))["items"]}:
+            raise Bad(f"老问题库里没有 {old}")
+        pitch = f"{pitch}（{old}）"
     if any(r["pitch"] == pitch and r["date"] == TODAY.isoformat() for r in rows):
         print("今天已经记过这条")
         return 0
@@ -412,7 +484,7 @@ def check(path):
     except (OSError, UnicodeDecodeError) as e:
         raise Bad(f"读不了 {path}：{e}")
     cards = re.split(r"(?m)^## +(?=选题)", text)[1:]
-    bad = []
+    bad, look = [], []
     if not cards:
         raise Bad("没找到「## 选题…」开头的卡片")
     for k in ("推荐", "没查到、取不到的"):
@@ -442,9 +514,18 @@ def check(path):
                 m = re.search(pat, line)
                 if m:
                     bad.append(f"{name}：「{line}」有{kind}的说法「{m[0]}」")
+        said = "".join([val.get("主推句", ""), *titles, val.get("律师多讲什么", "")])
+        full = ABSOLUTE.findall(said)
+        if full:
+            look.append(f"{name}：有「{'、'.join(dict.fromkeys(full))}」这种说满的话，专门找一次反例再留")
+        m = re.search(r"\d+(\.\d+)?[%％]|[一二三四五六七八九\d]成(?!熟|立|员|本|为|交)|多数|大部分", said)
+        if m:
+            look.append(f"{name}：「{m[0]}」要写清是谁里面的多少")
     for b in bad:
         print("- " + b)
-    print(f"{len(cards)} 张卡，{len(bad)} 处要改。只查得出字面，讲得对不对、会不会认出客户要人看。")
+    for b in look:
+        print("- 看一眼 " + b)
+    print(f"{len(cards)} 张卡，{len(bad)} 处要改，{len(look)} 处看一眼。只查得出字面，讲得对不对、会不会认出客户要人看。")
     return 1 if bad else 0
 
 
@@ -455,8 +536,9 @@ def main():
     a = sub.add_parser("mine"); a.add_argument("--days", type=int, default=30); a.add_argument("--only")
     a = sub.add_parser("read"); a.add_argument("urls", nargs="+"); a.add_argument("--out")
     a = sub.add_parser("find"); a.add_argument("word"); a.add_argument("--days", type=int, default=720)
+    a = sub.add_parser("hook"); a.add_argument("files", nargs="+"); a.add_argument("--ledger")
     a = sub.add_parser("heat"); a.add_argument("words", nargs="+")
-    a = sub.add_parser("ledger"); a.add_argument("action", choices=["list", "add"]); a.add_argument("file"); a.add_argument("--pitch")
+    a = sub.add_parser("ledger"); a.add_argument("action", choices=["list", "add"]); a.add_argument("file"); a.add_argument("--pitch"); a.add_argument("--old")
     a = sub.add_parser("check"); a.add_argument("file")
     x = ap.parse_args()
     if x.cmd in ("radar", "mine"):
@@ -467,16 +549,22 @@ def main():
         return find(x.word, x.days)
     if x.cmd == "read":
         return read(x.urls, x.out)
+    if x.cmd == "hook":
+        rows = ledger_rows(Path(x.ledger)) if x.ledger else []
+        code = hook(x.files, lambda i: "；".join(f"{r['date']}「{r['pitch']}」" for r in rows if i in (r["pitch"] or "")), ("clause", "翻协议哪里"))
+        if not x.ledger and not code:
+            print("# 没给台账，没查哪些做过")
+        return code
     if x.cmd == "heat":
         return heat(x.words)
     if x.cmd == "ledger":
-        return ledger(x.action, x.file, x.pitch)
+        return ledger(x.action, x.file, x.pitch, old=x.old)
     return check(x.file)
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (Bad, OSError, csv.Error) as e:
+    except (Bad, OSError, UnicodeDecodeError, csv.Error) as e:
         print(f"没查成：{e}", file=sys.stderr)
         sys.exit(2)
