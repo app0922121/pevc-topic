@@ -94,6 +94,19 @@ class Hook(unittest.TestCase):
             self.assertEqual(cli("hook", Path(t) / "无")[0], 2)
 
 
+class Due(unittest.TestCase):
+    def test_due(self):
+        src = T.UPDATE.read_text(encoding="utf-8"); self.assertEqual(len(T.DUE_ROW.findall(src)), 3)
+        self.addCleanup(setattr, T, "UPDATE", T.UPDATE)
+        with tempfile.TemporaryDirectory() as t:
+            T.UPDATE = Path(t) / "u.md"  # 只动副本
+            T.UPDATE.write_text(T.re.sub(r"20\d\d-\d\d-\d\d", str(dt.date.today() - dt.timedelta(days=30)), src), encoding="utf-8")
+            c, o = quiet(T.due, None); self.assertEqual(c, 1); self.assertIn("1 样到期", o); self.assertIn("正在变的规则", o)
+            self.assertEqual(quiet(T.due, "正在变的规则")[0], 0); self.assertEqual(quiet(T.due, None)[0], 0)
+            self.assertEqual(quiet(T.due, "乱写")[0], 2)
+            T.UPDATE.write_text("空的", encoding="utf-8"); self.assertEqual(quiet(T.due, None)[0], 2)
+
+
 class Ledger(unittest.TestCase):
     def test_ledger(self):
         with tempfile.TemporaryDirectory() as t:

@@ -8,7 +8,8 @@
   heat 词 [词 ...]          B 站播放、B 站和百度搜索联想：有没有人关心、别人怎么讲
   ledger list|add 台账.csv  近 8 周做过什么；add 要 --pitch，来自老问题库的加 --old PV-01
   check 选题.md            查字数、红线词、有没有原文链接
-退出码：0 正常；1 有来源取不到，或 check 没过；2 没查成（参数、文件）
+  due [--done 资料名]       哪些资料到期该更新；更新完记成今天
+退出码：0 正常；1 有来源取不到、check 没过，或有资料到期；2 没查成（参数、文件）
 """
 import argparse, csv, datetime as dt, html, http.cookiejar, json, re, shutil, subprocess, sys, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -293,6 +294,41 @@ BANK = Path(__file__).resolve().parent.parent / "references" / "evergreen.json"
 ABSOLUTE = re.compile("首个|首次(?!公开)|第一[个家次]|唯一|没有?人|从来没|从未|史上|一[家个例]都没|全都|所有(?!权|人|者)")
 
 
+# ---------- 资料更新表 ----------
+UPDATE = BANK.with_name("update.md")
+DUE_ROW = re.compile(r"(?m)^\| ([^|\n]+?) \| (20\d\d-\d\d-\d\d) \| (\d+) \| (.+) \|$")
+
+
+def overdue():
+    """返回 [(资料, 上次核对, 过了几天, 几天一次, 怎么更新)]，只列到期的"""
+    out = []
+    for name, day, every, how in DUE_ROW.findall(UPDATE.read_text(encoding="utf-8")):
+        age = (dt.date.today() - dt.date.fromisoformat(day)).days
+        if age >= int(every):
+            out.append((name, day, age, int(every), how))
+    return out
+
+
+def due(done):
+    text = UPDATE.read_text(encoding="utf-8")
+    names = [r[0] for r in DUE_ROW.findall(text)]
+    if not names:
+        print("没查成：更新表里一行都没认出来")
+        return 2
+    if done:
+        if done not in names:
+            print("没查成：表里没有这一项。可以写：" + "、".join(names))
+            return 2
+        UPDATE.write_text(re.sub(rf"(?m)^(\| {re.escape(done)} \| )20\d\d-\d\d-\d\d", rf"\g<1>{dt.date.today()}", text), encoding="utf-8")
+        print(f"已记：{done}，{dt.date.today()} 核对过")
+        return 0
+    rows = overdue()
+    for name, day, age, every, how in rows:
+        print(f"- 到期｜{name}：上次 {day}，过了 {age} 天（{every} 天一次）。更新办法：{how}")
+    print(f"{len(names)} 样资料，{len(rows)} 样到期")
+    return 1 if rows else 0
+
+
 def materials(text):
     """把取材命令的输出拆成 [(材料名, 一行原文)]。「## 日期｜标题」管它下面的行，「- 日期｜标题｜链接」自成一份"""
     name, out = "", []
@@ -344,8 +380,8 @@ def hook(files, done, where):
     print("\n# 这次没碰上的：" + ("；".join(cold) or "无"))
     if re.search("(?m)^- (取不到|没取全|没读成|没查成)|」取不到", text):
         print("# 注意：取材时有来源没取全，没碰上不等于没有新消息")
-    if (dt.date.today() - dt.date.fromisoformat(bank["checked"])).days > 90:
-        print(f"# 注意：库里的搜索原话查于 {bank['checked']}，超过 90 天，引用前重查")
+    if overdue():
+        print("# 注意：有资料到期没更新：" + "、".join(r[0] for r in overdue()) + "。先跑 due")
     return 0
 
 
@@ -539,6 +575,7 @@ def main():
     a = sub.add_parser("hook"); a.add_argument("files", nargs="+"); a.add_argument("--ledger")
     a = sub.add_parser("heat"); a.add_argument("words", nargs="+")
     a = sub.add_parser("ledger"); a.add_argument("action", choices=["list", "add"]); a.add_argument("file"); a.add_argument("--pitch"); a.add_argument("--old")
+    a = sub.add_parser("due"); a.add_argument("--done")
     a = sub.add_parser("check"); a.add_argument("file")
     x = ap.parse_args()
     if x.cmd in ("radar", "mine"):
@@ -549,6 +586,8 @@ def main():
         return find(x.word, x.days)
     if x.cmd == "read":
         return read(x.urls, x.out)
+    if x.cmd == "due":
+        return due(x.done)
     if x.cmd == "hook":
         rows = ledger_rows(Path(x.ledger)) if x.ledger else []
         code = hook(x.files, lambda i: "；".join(f"{r['date']}「{r['pitch']}」" for r in rows if i in (r["pitch"] or "")), ("clause", "翻协议哪里"))
